@@ -32,7 +32,7 @@ from src.Commands.Methods_Games.roblox import roblox
 from src.Commands.Methods_Games.vse import vse
 
 # Imports
-import socket, threading, time, ipaddress, random, json
+import os, socket, threading, time, ipaddress, random, json
 from datetime import datetime, timedelta
 from colorama import Fore, init
 
@@ -619,34 +619,97 @@ def register(client, address, send):
     except:
         send(client, "Error.")
 
+BIND_HINTS = {
+    10048: "port sudah dipakai proses lain (WSAEADDRINUSE)",
+    10013: "akses ditolak / port masuk 'excluded port range' Hyper-V-WSL-Docker (WSAEACCES)",
+    10049: "IP di cnc_host bukan milik komputer ini (WSAEADDRNOTAVAIL) -> pakai 0.0.0.0",
+    10022: "parameter bind tidak valid (WSAEINVAL)",
+    98:    "port sudah dipakai proses lain (EADDRINUSE)",
+    99:    "IP di cnc_host bukan milik komputer ini (EADDRNOTAVAIL) -> pakai 0.0.0.0",
+    13:    "permission denied (EACCES) -> port < 1024 butuh root/admin",
+    22:    "parameter bind tidak valid (EINVAL)",
+}
+
+
+def _new_listen_socket(host, port):
+    """Bikin socket + bind + listen. Di Windows pakai SO_EXCLUSIVEADDRUSE
+    (SO_REUSEADDR di Windows malah bikin port bisa 'dicuri' proses lain)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    if os.name == 'nt':
+        opt = getattr(socket, 'SO_EXCLUSIVEADDRUSE', None)
+        if opt is not None:
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, opt, 1)
+            except OSError:
+                pass
+    else:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    sock.listen()
+    return sock
+
+
+def _report_bind_fail(exc, host, port):
+    code = getattr(exc, 'winerror', None) or getattr(exc, 'errno', None)
+    hint = BIND_HINTS.get(code, '')
+    print(f'\x1b[3;31;40m [bind gagal] {host}:{port} -> [{code}] {exc}\x1b[0m')
+    if hint:
+        print(f'\x1b[0;33m   sebab: {hint}\x1b[0m')
+
+
 def main():
     with open("src/config.json", encoding="utf-8") as jsonFile:
         jsonObject = json.load(jsonFile)
         jsonFile.close()
 
     cnc_port = int(jsonObject['cnc_port'])
-    cnc_host = jsonObject['cnc_host']
+    cnc_host = jsonObject.get('cnc_host') or '0.0.0.0'
 
     init(convert=True)
-
-    sock = socket.socket()
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     print(screenedSuccessfully)
 
-    try:
-        sock.bind((cnc_host, cnc_port))
-    except:
-        print('\x1b[3;31;40m Failed to bind port')
-        exit()
+    sock = None
 
-    sock.listen()
+    # 1) coba persis seperti di config
+    try:
+        sock = _new_listen_socket(cnc_host, cnc_port)
+    except OSError as exc:
+        _report_bind_fail(exc, cnc_host, cnc_port)
+
+    # 2) kalau host-nya bukan 0.0.0.0, coba 0.0.0.0 (semua interface)
+    if sock is None and cnc_host not in ('0.0.0.0', ''):
+        try:
+            sock = _new_listen_socket('0.0.0.0', cnc_port)
+            cnc_host = '0.0.0.0'
+            print(f'\x1b[0;32m   -> berhasil bind di 0.0.0.0:{cnc_port} (cnc_host di config diganti sementara)\x1b[0m')
+        except OSError as exc:
+            _report_bind_fail(exc, '0.0.0.0', cnc_port)
+
+    # 3) masih gagal? cari port bebas berikutnya (port+1 .. port+20)
+    if sock is None:
+        print('\x1b[0;33m   cari port bebas lain...\x1b[0m')
+        for port in range(cnc_port + 1, min(cnc_port + 21, 65536)):
+            try:
+                sock = _new_listen_socket(cnc_host, port)
+                cnc_port = port
+                print(f'\x1b[0;32m   -> bisa pakai port {port}. '
+                      f'Ganti "cnc_port": {port} di src/config.json biar permanen.\x1b[0m')
+                break
+            except OSError:
+                continue
+
+    if sock is None:
+        print('\x1b[3;31;40m Failed to bind port (sudah coba 20 port berikutnya, semua gagal)\x1b[0m')
+        print('\x1b[0;33m   Jalankan: python diag_bind.py   untuk lihat detail + siapa yang pegang portnya.\x1b[0m')
+        return
 
     threading.Thread(target=ping).start() # Start keepalive thread
-    
+
     # Accept all connections
     while 1:
         threading.Thread(target=handle_client, args=[*sock.accept()]).start()
+
 
 def start():
     try:

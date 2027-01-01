@@ -1,0 +1,27 @@
+FIX "Failed to bind port" - KryptonC2
+======================================
+
+Isi perubahan:
+1. src/cnc.py  -> bagian main() diganti:
+   - error bind asli ditampilin (kode + pesan + sebab), nggak ditelan diam-diam lagi
+   - di Windows pakai SO_EXCLUSIVEADDRUSE (SO_REUSEADDR di Windows bikin port bisa dicuri)
+   - kalau host di config bukan 0.0.0.0 -> otomatis coba 0.0.0.0
+   - kalau tetap gagal -> otomatis cari port bebas (port+1 .. port+20) dan pakai itu
+2. diag_bind.py (baru) -> skrip cek: nyoba bind, nampilin error asli,
+   netstat -ano buat lihat PID yang megang port, dan
+   netsh excludedportrange (Hyper-V / WSL / Docker suka reservasi range port).
+
+Cara pakai:
+  cd KryptonC2
+  python diag_bind.py      <- lihat penyebab asli dulu (disaranin)
+  python main.py           <- jalanin C2
+
+Kalau diag_bind.py bilang "port sudah dipakai proses lain":
+  matikan proses itu, atau ganti cnc_port di src/config.json.
+
+Kalau diag_bind.py bilang "excluded port range" (WSAEACCES / 10013):
+  port 5511 ada di range yang direservasi Windows (Hyper-V/WSL/Docker).
+  Pilih port lain di luar range itu (lihat output netsh), atau
+  jalankan PowerShell sebagai admin lalu restart winnat:
+     net stop winnat & net start winnat
+  (cara paling aman: ganti ke port yang nggak masuk daftar excluded)
